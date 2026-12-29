@@ -15,7 +15,7 @@ import (
 
 func (e *env_) form(c *http.Client, u string, v url.Values) (int, string) {
 	e.Helper()
-	e.s.lim = limiter{}
+	e.s.lim, e.s.fixed = limiter{}, limiter{}
 	r, err := c.PostForm(u, v)
 	if err != nil {
 		e.Fatal(err)
@@ -106,7 +106,7 @@ func TestJannies(t *testing.T) {
 	}
 
 	// Reports show without the hashed address.
-	e.s.st.report(2, "someone", "spam")
+	e.s.st.report(2, "someone", "someone", "spam")
 	if c, b := e.get(jan, e.pub.URL+"/staff"); c != 200 || !strings.Contains(b, "zz-janny-target") || !strings.Contains(b, "spam") || strings.Contains(b, p.IP) {
 		t.Error("staff page wrong", c)
 	}
@@ -272,7 +272,7 @@ func TestAdminAtStaff(t *testing.T) {
 		t.Error("still in after logging out", c)
 	}
 
-	e.s.lim = limiter{}
+	e.s.lim, e.s.fixed = limiter{}, limiter{}
 	for range 20 {
 		e.s.adminEnter("", "")
 	}

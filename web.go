@@ -43,7 +43,9 @@ type server struct {
 	scan    *http.Client
 	scanSem chan struct{}
 	postMu  sync.Mutex
-	lim     limiter
+	lim     limiter // keys made from visitor addresses
+	fixed   limiter // a few fixed keys, so visitors can't push them out of lim
+	uploads chan struct{}
 	proxy   string // "" direct, "1" own reverse proxy, "cloudflare" Cloudflare Tunnel
 	gate    *gate
 	approve bool // also hold links and listed words for a human
@@ -51,13 +53,14 @@ type server struct {
 	maxDisk int64
 	pwHash  string
 	totp    []byte // nil until set-2fa has been run
-	lastOTP int64  // a code works once
 	adminAt string
 	sessMu  sync.Mutex
 	sess    map[string]time.Time
 	// jannies, kept apart so their cookie can never open the admin page
 	staffSess map[string]staffSession
 }
+
+const limiterMax = 50_000
 
 // limiter allows n events per window per key.
 type limiter struct {
@@ -72,14 +75,18 @@ func (l *limiter) ok(key string, n int, window time.Duration) bool {
 	if l.m == nil {
 		l.m = map[string][]time.Time{}
 	}
-	if len(l.m) > 50_000 {
+	if len(l.m) >= limiterMax {
 		for k, v := range l.m {
-			if now.Sub(v[len(v)-1]) > time.Hour {
+			if len(v) == 0 || now.Sub(v[len(v)-1]) > time.Hour {
 				delete(l.m, k)
 			}
 		}
-		if len(l.m) > 50_000 {
-			return false
+		// Still a flood: forget random entries, never refuse everybody.
+		for k := range l.m {
+			if len(l.m) <= limiterMax*4/5 {
+				break
+			}
+			delete(l.m, k)
 		}
 	}
 	keep := l.m[key][:0]
@@ -134,6 +141,32 @@ func (s *server) ip(r *http.Request) string {
 		a = p.Addr()
 	}
 	return hex.EncodeToString(s.mac("ip", a.String())[:12])
+}
+
+// network is like ip but groups an IPv6 /48, which one person can easily hold.
+func (s *server) network(r *http.Request) string {
+	a := s.addr(r)
+	if !a.Is6() {
+		return s.ip(r)
+	}
+	p, _ := a.Prefix(48)
+	return hex.EncodeToString(s.mac("net", p.Addr().String())[:12])
+}
+
+// trustKey ties image trust to a browser as well as an address, so people behind
+// one shared address don't share it. A new browser gets its cookie here.
+func (s *server) trustKey(w http.ResponseWriter, r *http.Request, ip string) string {
+	ck := &http.Cookie{Name: "zato_poster", Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 30 * 86400}
+	if s.proxy != "" {
+		ck.Name, ck.Secure = "__Host-zato_poster", true
+	}
+	if c, err := r.Cookie(ck.Name); err == nil && len(c.Value) == 26 {
+		ck.Value = c.Value
+	} else {
+		ck.Value = rand.Text()
+	}
+	http.SetCookie(w, ck)
+	return hex.EncodeToString(s.mac("trust", ip+"\x00"+ck.Value)[:12])
 }
 
 func secure(next http.Handler) http.Handler {
@@ -476,6 +509,13 @@ func (s *server) scanImage(ctx context.Context, data []byte) (*scanResult, error
 	return &res, nil
 }
 
+const (
+	threadsHourly = 10 // each new thread can push an old one off the board
+)
+
+// A trusted poster's image still waits if the model is this suspicious.
+var unsure float32 = 0.20
+
 func (s *server) submit(w http.ResponseWriter, r *http.Request) {
 	if !s.addr(r).IsValid() { // sharing one identity would share bans and trust
 		log.Print("no visitor address on a post: check ZATO_BEHIND_PROXY and the proxy")
@@ -490,12 +530,19 @@ func (s *server) submit(w http.ResponseWriter, r *http.Request) {
 		s.msg(w, 403, "you are banned from posting")
 		return
 	}
-	if !s.lim.ok("try"+ip, 10, time.Minute) || !s.lim.ok("all", 60, time.Minute) {
+	if !s.lim.ok("try"+ip, 10, time.Minute) {
 		s.msg(w, 429, "too many attempts, wait a minute")
 		return
 	}
+	select {
+	case s.uploads <- struct{}{}:
+		defer func() { <-s.uploads }()
+	default:
+		s.msg(w, 503, "busy, try again in a moment")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxUpload+64<<10)
-	if err := r.ParseMultipartForm(maxUpload + 64<<10); err != nil {
+	if err := r.ParseMultipartForm(64 << 10); err != nil { // bigger files wait on disk, not in memory
 		s.msg(w, 413, "upload rejected: images can be 4 MB at most")
 		return
 	}
@@ -571,26 +618,24 @@ func (s *server) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	p.Approved, p.Why = v == allow || !s.approve, why
 
-	var data []byte
-	if f, _, err := r.FormFile("image"); err == nil {
-		data, err = io.ReadAll(io.LimitReader(f, maxUpload+1))
-		f.Close()
-		if err != nil || len(data) > maxUpload {
+	hasImage := false
+	if fh := r.MultipartForm.File["image"]; len(fh) > 0 && fh[0].Size > 0 {
+		if hasImage = true; fh[0].Size > maxUpload {
 			s.msg(w, 413, "images can be 4 MB at most")
 			return
 		}
 	}
-	if len(data) == 0 && p.Body == "" {
+	if !hasImage && p.Body == "" {
 		s.msg(w, 400, "write something first")
 		return
 	}
-	if len(data) > 0 && s.ips.has(s.addr(r)) {
+	if hasImage && s.ips.has(s.addr(r)) {
 		s.msg(w, 403, "images can't be posted from VPNs, Tor, servers or addresses known for spam. text is fine")
 		return
 	}
 	if p.Thread == 0 {
 		err = effort(p.Subject+"\n"+p.Body, 8)
-	} else if len(data) == 0 {
+	} else if !hasImage {
 		err = effort(p.Body, 8)
 	} else {
 		err = effort(p.Body, 0)
@@ -598,7 +643,7 @@ func (s *server) submit(w http.ResponseWriter, r *http.Request) {
 	if bad(err) {
 		return
 	}
-	if p.Body != "" && len(data) == 0 {
+	if p.Body != "" && !hasImage {
 		if again, err := s.st.repeated(p.Body); err != nil {
 			s.fail(w, err)
 			return
@@ -612,6 +657,20 @@ func (s *server) submit(w http.ResponseWriter, r *http.Request) {
 		s.msg(w, 400, "wrong or expired captcha")
 		return
 	}
+	// After the captcha, so junk requests can't use up everyone's share.
+	if !s.fixed.ok("all", 60, time.Minute) {
+		s.msg(w, 429, "the board is very busy, wait a minute")
+		return
+	}
+	if hasImage {
+		if n, err := s.st.num("SELECT COUNT(*) FROM posts WHERE approved=0 AND locked=0 AND file<>'' AND ip_hash=?", ip); err != nil {
+			s.fail(w, err)
+			return
+		} else if n >= pendingEach {
+			s.msg(w, 429, "you already have 3 images waiting for approval")
+			return
+		}
+	}
 	// Counted only now, so a typo doesn't cost anyone their turn.
 	if !s.lim.ok("post"+ip, 1, 20*time.Second) || (p.Thread == 0 && !s.lim.ok("thread"+ip, 1, 5*time.Minute)) {
 		s.msg(w, 429, "you're posting too fast (20 seconds between posts, 5 minutes between threads)")
@@ -619,7 +678,17 @@ func (s *server) submit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var full, thumb []byte
-	if len(data) > 0 {
+	if hasImage {
+		var data []byte
+		f, _, err := r.FormFile("image")
+		if err == nil {
+			data, err = io.ReadAll(io.LimitReader(f, maxUpload))
+			f.Close()
+		}
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
 		res, err := s.scanImage(r.Context(), data)
 		if bad(err) {
 			return
@@ -644,13 +713,14 @@ func (s *server) submit(w http.ResponseWriter, r *http.Request) {
 		full, thumb = res.Image, res.Thumb
 		p.Bytes = int64(len(full) + len(thumb))
 		p.Print = res.Prints[0]
-		trusted, err := s.st.trusted(ip)
+		p.Trust = s.trustKey(w, r, ip)
+		trusted, err := s.st.trusted(p.Trust)
 		if err != nil {
 			s.fail(w, err)
 			return
 		}
-		if trusted {
-			_, err = s.st.db.Exec("UPDATE trust SET last_at=? WHERE ip_hash=?", p.Created, ip)
+		if trusted && max(res.Gore, res.Porn) < unsure {
+			_, err = s.st.db.Exec("UPDATE trust SET last_at=? WHERE ip_hash=?", p.Created, p.Trust)
 			if err != nil {
 				s.fail(w, err)
 				return
@@ -659,6 +729,11 @@ func (s *server) submit(w http.ResponseWriter, r *http.Request) {
 			p.Approved = false
 			p.Why = strings.TrimPrefix(p.Why+", image", ", ")
 		}
+	}
+
+	if p.Approved && p.Thread == 0 && !s.fixed.ok("threads", threadsHourly, time.Hour) {
+		s.msg(w, 429, "too many new threads right now, try again later or reply to one")
+		return
 	}
 
 	s.postMu.Lock()
@@ -679,7 +754,7 @@ func (s *server) submit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) reportForm(w http.ResponseWriter, r *http.Request) {
-	s.render(w, 200, "report", map[string]any{"ID": pathID(r)})
+	s.render(w, 200, "report", map[string]any{"ID": pathID(r), "Captcha": captcha.New()})
 }
 
 func (s *server) report(w http.ResponseWriter, r *http.Request) {
@@ -703,7 +778,11 @@ func (s *server) report(w http.ResponseWriter, r *http.Request) {
 		s.msg(w, 404, "post not found")
 		return
 	}
-	if err := s.st.report(p.ID, ip, reason); err != nil {
+	if !captcha.VerifyString(r.PostFormValue("captcha_id"), strings.TrimSpace(r.PostFormValue("captcha"))) {
+		s.msg(w, 400, "wrong or expired captcha")
+		return
+	}
+	if err := s.st.report(p.ID, ip, s.network(r), reason); err != nil {
 		s.fail(w, err)
 		return
 	}
@@ -880,16 +959,16 @@ func (s *server) adminAct(w http.ResponseWriter, r *http.Request) {
 			err = s.st.approve(id)
 		case "lock": // hide first; nothing after this may undo it
 			if err = s.st.lock(id, "locked by staff"); err == nil {
-				err = errors.Join(s.ban(p), s.st.distrust(p.IP), s.blockImage(r.Context(), p))
+				err = errors.Join(s.ban(p), s.st.distrust(p.Trust), s.blockImage(r.Context(), p))
 			}
 		case "ban":
 			err = s.ban(p)
-			err = errors.Join(err, s.st.distrust(p.IP), s.blockImage(r.Context(), p))
+			err = errors.Join(err, s.st.distrust(p.Trust), s.blockImage(r.Context(), p))
 			if err == nil {
 				err = s.st.delete(id)
 			}
 		case "block":
-			err = errors.Join(s.st.distrust(p.IP), s.blockImage(r.Context(), p))
+			err = errors.Join(s.st.distrust(p.Trust), s.blockImage(r.Context(), p))
 			if err == nil {
 				err = s.st.delete(id)
 			}
@@ -922,15 +1001,25 @@ func (s *server) adminOK(pw, code string) bool {
 	}
 	s.sessMu.Lock()
 	defer s.sessMu.Unlock()
-	step := totpStep(s.totp, code, time.Now(), s.lastOTP)
-	if step != 0 {
-		s.lastOTP = step
+	// Kept in the database, so a restart doesn't let a code work twice.
+	last, err := s.st.num("SELECT COALESCE(MAX(last_step),0) FROM admin_code")
+	if err != nil {
+		log.Print("2FA: ", err)
+		return false
 	}
-	return step != 0
+	step := totpStep(s.totp, code, time.Now(), last)
+	if step == 0 {
+		return false
+	}
+	if _, err := s.st.db.Exec("INSERT OR REPLACE INTO admin_code VALUES (1,?)", step); err != nil {
+		log.Print("2FA: ", err)
+		return false
+	}
+	return true
 }
 
 func (s *server) login(w http.ResponseWriter, r *http.Request) {
-	if !s.lim.ok("login", 5, time.Minute) {
+	if !s.fixed.ok("login", 5, time.Minute) {
 		s.msg(w, 429, "too many attempts, wait a minute")
 		return
 	}
@@ -1060,7 +1149,7 @@ func newServer() (*server, error) {
 	}
 	return &server{st: st, f: f, ips: ips, secret: secret, tpl: tpl, logo: string(logo), pwHash: string(pw), totp: totp,
 		proxy: proxy, gate: newGate(), approve: os.Getenv("ZATO_APPROVE") == "1", refuse: float32(pct) / 100, maxDisk: envInt("ZATO_MAX_DISK_MB", 5000) << 20,
-		adminAt: env("ZATO_ADMIN", "127.0.0.1:3004"), sess: map[string]time.Time{}, staffSess: map[string]staffSession{}, scanSem: make(chan struct{}, 4),
+		adminAt: env("ZATO_ADMIN", "127.0.0.1:3004"), sess: map[string]time.Time{}, staffSess: map[string]staffSession{}, scanSem: make(chan struct{}, 4), uploads: make(chan struct{}, 64),
 		scan: &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath())
 		}}}}, nil

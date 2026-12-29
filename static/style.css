@@ -58,3 +58,4 @@ footer { font-size: 13px; margin-top: 40px; }
 .lock button { padding: 0 8px; font-size: 12px; }
 .login { display: grid; grid-template-columns: 80px minmax(0, 1fr); gap: 6px; align-items: center; max-width: 320px; margin: 0 auto; text-align: left; }
 .login button { justify-self: start; }
+.msg .captcha { width: 120px; margin: 0 auto; }

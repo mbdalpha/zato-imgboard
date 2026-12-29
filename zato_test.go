@@ -88,7 +88,7 @@ func (e *env_) get(c *http.Client, u string) (int, string) {
 }
 
 func (e *env_) post(fields map[string]string, img []byte, hdr ...string) (int, string) {
-	e.s.lim = limiter{}
+	e.s.lim, e.s.fixed = limiter{}, limiter{}
 	return e.postLimited(fields, img, hdr...)
 }
 
@@ -117,6 +117,7 @@ func (e *env_) postLimited(fields map[string]string, img []byte, hdr ...string) 
 	for i := 0; i+1 < len(hdr); i += 2 {
 		req.Header.Set(hdr[i], hdr[i+1])
 	}
+	req.AddCookie(&http.Cookie{Name: "zato_poster", Value: poster})
 	r, err := http.DefaultClient.Do(req)
 	if err != nil {
 		e.Fatal(err)
@@ -228,7 +229,7 @@ func TestOrientation(t *testing.T) {
 
 func TestLiveUntilReported(t *testing.T) {
 	e := setup(t)
-	e.s.st.db.Exec("INSERT INTO trust VALUES (?,3,?)", e.me(), time.Now().Unix())
+	e.s.st.db.Exec("INSERT INTO trust VALUES (?,3,?)", e.trust(), time.Now().Unix())
 	c, b := e.post(map[string]string{"body": "look at https://example.com"}, pngOf(picture(300, 300)))
 	e.want(200, c, b)
 	p, _ := e.s.st.one(1)
@@ -237,7 +238,7 @@ func TestLiveUntilReported(t *testing.T) {
 		if c, _ := e.get(http.DefaultClient, pic); c != 200 {
 			t.Fatal("image hidden early after", i, "reports")
 		}
-		e.s.st.report(1, fmt.Sprint(i), "illegal")
+		e.s.st.report(1, fmt.Sprint(i), fmt.Sprint(i), "illegal")
 		if c, _ := e.get(http.DefaultClient, pic); c != want {
 			t.Errorf("after %d reports: %d, want %d", i+1, c, want)
 		}
@@ -342,8 +343,8 @@ func TestBoard(t *testing.T) {
 
 	// Three reports hide a post nobody has reviewed, not one an admin approved.
 	for i := 0; i < 3; i++ {
-		e.s.st.report(2, fmt.Sprint(i), "spam")
-		e.s.st.report(1, fmt.Sprint(i), "spam")
+		e.s.st.report(2, fmt.Sprint(i), fmt.Sprint(i), "spam")
+		e.s.st.report(1, fmt.Sprint(i), fmt.Sprint(i), "spam")
 	}
 	if p, _ := e.s.st.one(2); p.Approved {
 		t.Error("reports did not hide post")
@@ -423,6 +424,15 @@ func TestProxyIP(t *testing.T) {
 	}
 }
 
+const poster = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+// trust is the key for this test's address and cookie.
+func (e *env_) trust() string {
+	r := httptest.NewRequest("GET", "/", nil)
+	r.AddCookie(&http.Cookie{Name: "zato_poster", Value: poster})
+	return e.s.trustKey(httptest.NewRecorder(), r, e.me())
+}
+
 func (e *env_) me() string {
 	r := httptest.NewRequest("GET", "/", nil)
 	r.RemoteAddr = "127.0.0.1:1"
@@ -454,15 +464,22 @@ func TestTrustAndBlockedImages(t *testing.T) {
 		e.want(202, c, b)
 		e.act(i, "approve")
 		e.act(i, "approve") // twice must not count twice
-		if ok, _ := e.s.st.trusted(e.me()); ok != (i == 3) {
+		if ok, _ := e.s.st.trusted(e.trust()); ok != (i == 3) {
 			t.Fatal("trusted after", i, "approvals:", ok)
 		}
 	}
-	c, b := e.post(map[string]string{"body": "a sunny field"}, pngOf(scene(4, 400, 300)))
+	defer func(v float32) { unsure = v }(unsure)
+	unsure = 0 // trusted, but the model isn't sure
+	c, b := e.post(map[string]string{"thread": "1", "body": "a sunny field"}, pngOf(scene(6, 400, 300)))
+	e.want(202, c, b)
+	e.s.st.delete(4)
+	e.s.st.db.Exec("UPDATE sqlite_sequence SET seq=3")
+	unsure = 0.6 // these abstract pictures score about 0.2
+	c, b = e.post(map[string]string{"body": "a sunny field"}, pngOf(scene(4, 400, 300)))
 	e.want(200, c, b)
 
 	e.act(4, "block")
-	if ok, _ := e.s.st.trusted(e.me()); ok {
+	if ok, _ := e.s.st.trusted(e.trust()); ok {
 		t.Error("still trusted after a blocked image")
 	}
 	var small bytes.Buffer
@@ -765,7 +782,7 @@ func TestTwoFactor(t *testing.T) {
 	e := setup(t)
 	e.s.totp = []byte("12345678901234567890")
 	try := func(pw, code string) int {
-		e.s.lim = limiter{}
+		e.s.lim, e.s.fixed = limiter{}, limiter{}
 		r, err := (&http.Client{}).PostForm(e.adm.URL+"/login", url.Values{"password": {pw}, "code": {code}})
 		if err != nil {
 			t.Fatal(err)
@@ -861,7 +878,7 @@ func TestLock(t *testing.T) {
 
 	// Three reports do the same, without a ban; unlocking restores the post.
 	for i := 0; i < 3; i++ {
-		e.s.st.report(50, fmt.Sprint(i), "illegal")
+		e.s.st.report(50, fmt.Sprint(i), fmt.Sprint(i), "illegal")
 	}
 	if p, _ := e.s.st.one(50); !p.Locked || p.Approved {
 		t.Error("three reports did not lock")

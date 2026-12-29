@@ -19,16 +19,16 @@ Tests: `ORT_LIB=$(nix build --no-link --print-out-paths nixpkgs#onnxruntime)/lib
 | image from a Tor, VPN, datacentre or known spam address | refused |
 | image matching one an admin blocked | refused, also if resized, recompressed, rotated or mirrored |
 | text that is very short, repeated or gibberish | refused (`effort.go`) |
-| other image | waits for approval, until 3 images from that address have been approved |
-| other text and links | live, locked after 3 reports until reviewed |
+| other image | waits for approval, until 3 images from that address and browser have been approved (still held if the model scores it 20% or more) |
+| other text and links | live, locked after 3 reports from different networks until reviewed (10 an hour at most) |
 
 A locked post is hidden from everyone, images included, and is never cleaned up or changed. Staff can lock any post, which
 also bans the poster and blocks the image.
 
 Edit `config/*.txt` to tune the lists. `ZATO_REFUSE_PERCENT` changes the image threshold, `ZATO_MAX_DISK_MB` the storage cap (5000).
 
-The image model does not detect child abuse material. Images from trusted addresses
-skip it. Blocking an image or banning its poster removes that trust. Set `ZATO_APPROVE=1` to hold links and LDNOOBW words too.
+The image model does not detect child abuse material. Images from trusted posters
+skip approval. Blocking an image or banning its poster removes that trust. Set `ZATO_APPROVE=1` to hold links and LDNOOBW words too.
 
 The board keeps 100 threads of up to 250 replies. A new thread past that deletes the least recently bumped one.
 
@@ -43,7 +43,7 @@ The board keeps 100 threads of up to 250 replies. A new thread past that deletes
 4. Check it privately: `ssh -L 3004:127.0.0.1:3004 root@SERVER`, then open http://127.0.0.1:3004.
 5. Put the tunnel token in `/etc/zato/tunnel-token` (mode 600), give the tunnel the public hostname
    `zato.love` -> `http://127.0.0.1:3003`, and run `deploy/deploy.sh` once more to go live.
-6. In Cloudflare: Browser Cache TTL "Respect Existing Headers", and a rate limit on `/post` and `/captcha/`.
+6. In Cloudflare: Browser Cache TTL "Respect Existing Headers", and a rate limit on `/post`, `/captcha/` and `/staff/login`.
 7. Never also serve the board through Caddy or an open port: visitors could then fake `CF-Connecting-IP`.
 8. Post from two networks and check that they get different bans.
 

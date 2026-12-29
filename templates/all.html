@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>zato.love</title>
-<link rel="stylesheet" href="/static/style.css?v=5">
+<link rel="stylesheet" href="/static/style.css?v=6">
 </head>
 <body>
 <header><a href="/" aria-label="zato.love home"><pre class="logo" aria-hidden="true">{{.Logo}}</pre></a></header>{{end}}
@@ -80,6 +80,9 @@
 <p><label><input type="radio" name="reason" value="illegal" required> illegal content</label></p>
 <p><label><input type="radio" name="reason" value="spam"> spam</label></p>
 <p><label><input type="radio" name="reason" value="other"> breaks the rules another way</label></p>
+<input type="hidden" name="captcha_id" value="{{.Captcha}}">
+<p><img class="captcha" src="/captcha/{{.Captcha}}" width="200" height="60" alt="six digits to type in"></p>
+<p><label>captcha <input name="captcha" inputmode="numeric" maxlength="6" size="6" autocomplete="off" required></label></p>
 <button>send report</button></form></main>
 {{template "foot" .}}{{end}}
 
@@ -90,7 +93,7 @@
 <h2>tripcodes</h2>
 <p>To prove posts are yours, put <b>name##password</b> in the name field. Everyone sees your name and a code starting with !!, never the password. The same password always gives the same code. A single # gives a shorter code starting with !. Use a long password you don't use anywhere else.</p>
 <h2>what we keep</h2>
-<p>A scrambled form of your IP address, for 30 days after you post, or longer if the post is locked. If you're banned, your post until the ban ends. Fingerprints of blocked images.{{if .Cloudflare}} Cloudflare sees your real IP address and everything you send.{{end}}</p></main>
+<p>A scrambled form of your IP address, for 30 days after you post, or longer if the post is locked. If you're banned, your post until the ban ends. Fingerprints of blocked images. If you post an image, a cookie for 30 days, so you can skip approval later.{{if .Cloudflare}} Cloudflare sees your real IP address and everything you send.{{end}}</p></main>
 {{template "foot" .}}{{end}}
 
 {{define "login"}}{{template "head" .}}

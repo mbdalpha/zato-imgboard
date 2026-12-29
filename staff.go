@@ -171,7 +171,7 @@ func (s *server) staffLogin(w http.ResponseWriter, r *http.Request) {
 // together: it stops codes being guessed from many places and keeps the slow
 // password hash cheap. Someone can use it up, but the localhost page still works.
 func (s *server) adminEnter(pw, code string) string {
-	if s.totp == nil || !s.lim.ok("publicadmin", 20, 10*time.Minute) || !s.adminOK(pw, code) {
+	if s.totp == nil || !s.fixed.ok("publicadmin", 20, 10*time.Minute) || !s.adminOK(pw, code) {
 		return ""
 	}
 	s.sessMu.Lock()
@@ -201,7 +201,7 @@ func (s *server) staffEnter(nick, pw, code string) (string, error) {
 		return "", nil
 	}
 	// Counted only once the password is right, so strangers can't lock a janny out.
-	if !s.lim.ok("code"+nick, 10, 10*time.Minute) {
+	if !s.fixed.ok("code"+nick, 10, 10*time.Minute) {
 		return "", nil
 	}
 	step := totpStep(secret, code, time.Now(), last)
@@ -250,7 +250,7 @@ func (s *server) staffLock(w http.ResponseWriter, r *http.Request) {
 		s.msg(w, 403, "log in first")
 		return
 	}
-	if !s.lim.ok("lock"+nick, 30, 10*time.Minute) { // limits what a stolen login can hide
+	if !s.fixed.ok("lock"+nick, 30, 10*time.Minute) { // limits what a stolen login can hide
 		s.msg(w, 429, "that's a lot of locks, wait a few minutes")
 		return
 	}
