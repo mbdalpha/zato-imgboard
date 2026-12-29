@@ -55,6 +55,8 @@ type server struct {
 	adminAt string
 	sessMu  sync.Mutex
 	sess    map[string]time.Time
+	// jannies, kept apart so their cookie can never open the admin page
+	staffSess map[string]staffSession
 }
 
 // limiter allows n events per window per key.
@@ -175,6 +177,7 @@ type view struct {
 	Date    string
 	Replies []string // ids quoting this one
 	OP      bool
+	Staff   bool // show the lock button
 }
 
 type threadView struct {
@@ -188,7 +191,7 @@ func toView(p post) view {
 	return view{post: p, HTML: markup(p.Body), Date: time.Unix(p.Created, 0).UTC().Format("2006-01-02 15:04"), OP: p.Thread == 0}
 }
 
-func (s *server) thread(op post, last int) (threadView, error) {
+func (s *server) thread(op post, last int, staff bool) (threadView, error) {
 	n, err := s.st.num("SELECT COUNT(*) FROM posts WHERE thread_id=? AND approved=1", op.ID)
 	if err != nil {
 		return threadView{}, err
@@ -198,6 +201,7 @@ func (s *server) thread(op post, last int) (threadView, error) {
 		return threadView{}, err
 	}
 	t := threadView{OP: toView(op), Count: n, Omitted: n - int64(len(ps))}
+	t.OP.Staff = staff
 	back := map[string][]string{}
 	for _, p := range ps {
 		seen := map[string]bool{}
@@ -211,6 +215,7 @@ func (s *server) thread(op post, last int) (threadView, error) {
 	t.OP.Replies = back[strconv.FormatInt(op.ID, 10)]
 	for _, p := range ps {
 		v := toView(p)
+		v.Staff = staff
 		v.Replies = back[strconv.FormatInt(p.ID, 10)]
 		t.Posts = append(t.Posts, v)
 	}
@@ -259,9 +264,10 @@ func (s *server) index(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	staff := s.staff(r) != ""
 	var ts []threadView
 	for _, op := range ops {
-		t, err := s.thread(op, 3)
+		t, err := s.thread(op, 3, staff)
 		if err != nil {
 			s.fail(w, err)
 			return
@@ -273,7 +279,7 @@ func (s *server) index(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	d := map[string]any{"Threads": ts, "Captcha": captcha.New(), "Thread": int64(0)}
+	d := map[string]any{"Threads": ts, "Captcha": captcha.New(), "Thread": int64(0), "Staff": staff}
 	if page > 1 {
 		d["Prev"] = page - 1
 	}
@@ -319,12 +325,13 @@ func (s *server) showThread(w http.ResponseWriter, r *http.Request) {
 		s.msg(w, 404, "thread not found")
 		return
 	}
-	t, err := s.thread(*op, replyLimit)
+	staff := s.staff(r) != ""
+	t, err := s.thread(*op, replyLimit, staff)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	s.render(w, 200, "thread", map[string]any{"T": t, "Captcha": captcha.New(), "Thread": op.ID})
+	s.render(w, 200, "thread", map[string]any{"T": t, "Captcha": captcha.New(), "Thread": op.ID, "Staff": staff})
 }
 
 // visible returns a post only if it and its thread are both live.
@@ -728,6 +735,10 @@ func (s *server) public() http.Handler {
 	mux.HandleFunc("GET /rules", func(w http.ResponseWriter, r *http.Request) { s.render(w, 200, "rules", nil) })
 	mux.HandleFunc("POST /post", s.submit)
 	mux.HandleFunc("POST /report/{id}", s.report)
+	mux.HandleFunc("GET /staff", s.limited("page", pagesPerMinute, s.staffPage))
+	mux.HandleFunc("POST /staff/login", s.limited("page", pagesPerMinute, s.staffLogin))
+	mux.HandleFunc("POST /staff/logout", s.limited("page", pagesPerMinute, s.staffLogout))
+	mux.HandleFunc("POST /staff/lock/{id}", s.limited("page", pagesPerMinute, s.staffLock))
 	h := secure(http.NewCrossOriginProtection().Handler(mux))
 	if s.proxy == "" {
 		return h
@@ -746,33 +757,37 @@ type queued struct {
 	Reasons string
 }
 
-func (s *server) adminPage(w http.ResponseWriter, r *http.Request) {
-	list := func(where string) ([]queued, error) {
-		ps, err := s.st.query(where)
-		if err != nil {
+// list finds posts along with their reports.
+func (s *server) list(where string) ([]queued, error) {
+	ps, err := s.st.query(where)
+	if err != nil {
+		return nil, err
+	}
+	var out []queued
+	for _, p := range ps {
+		q := queued{view: toView(p)}
+		if err := s.st.db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(reason, ', '),'') FROM reports WHERE post_id=?", p.ID).Scan(&q.Reports, &q.Reasons); err != nil {
 			return nil, err
 		}
-		var out []queued
-		for _, p := range ps {
-			q := queued{view: toView(p)}
-			if err := s.st.db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(reason, ', '),'') FROM reports WHERE post_id=?", p.ID).Scan(&q.Reports, &q.Reasons); err != nil {
-				return nil, err
-			}
-			out = append(out, q)
-		}
-		return out, nil
+		out = append(out, q)
 	}
-	pending, e1 := list("WHERE approved=0 AND locked=0 ORDER BY id")
-	locked, e6 := list("WHERE locked=1 ORDER BY id")
-	reported, e2 := list("WHERE approved=1 AND id IN (SELECT post_id FROM reports) ORDER BY id")
-	recent, e3 := list("WHERE approved=1 ORDER BY id DESC LIMIT 50")
+	return out, nil
+}
+
+func (s *server) adminPage(w http.ResponseWriter, r *http.Request) {
+	pending, e1 := s.list("WHERE approved=0 AND locked=0 ORDER BY id")
+	locked, e6 := s.list("WHERE locked=1 ORDER BY id")
+	reported, e2 := s.list("WHERE approved=1 AND id IN (SELECT post_id FROM reports) ORDER BY id")
+	recent, e3 := s.list("WHERE approved=1 ORDER BY id DESC LIMIT 50")
 	blocked, e4 := s.st.blockedImages()
 	bans, e5 := s.st.bans()
-	if err := errors.Join(e1, e2, e3, e4, e5, e6); err != nil {
+	jannies, e7 := s.st.jannies()
+	history, e8 := s.st.staffLog()
+	if err := errors.Join(e1, e2, e3, e4, e5, e6, e7, e8); err != nil {
 		s.fail(w, err)
 		return
 	}
-	s.render(w, 200, "admin", map[string]any{"Pending": pending, "Locked": locked, "Reported": reported, "Recent": recent, "Blocked": blocked, "Bans": bans})
+	s.render(w, 200, "admin", map[string]any{"Pending": pending, "Locked": locked, "Reported": reported, "Recent": recent, "Blocked": blocked, "Bans": bans, "Jannies": jannies, "Log": history})
 }
 
 // blockImage remembers a post's image so it can't be uploaded again.
@@ -824,6 +839,7 @@ func (s *server) unban(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	s.note("admin", "unbanned someone")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -832,6 +848,7 @@ func (s *server) unblock(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	s.note("admin", "unblocked an image")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -874,7 +891,10 @@ func (s *server) adminAct(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, err)
 			return
 		}
-		log.Printf("admin %q post %d", r.PostFormValue("do"), id)
+		if do := map[string]string{"approve": "approved", "lock": "locked and banned", "ban": "deleted and banned",
+			"block": "deleted and blocked the image of", "delete": "deleted"}[r.PostFormValue("do")]; do != "" {
+			s.note("admin", do+" No."+strconv.FormatInt(id, 10))
+		}
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -915,6 +935,8 @@ func (s *server) admin() http.Handler {
 	in.HandleFunc("POST /act/{id}", s.adminAct)
 	in.HandleFunc("POST /unblock", s.unblock)
 	in.HandleFunc("POST /unban", s.unban)
+	in.HandleFunc("POST /janny", s.jannyLogin)
+	in.HandleFunc("POST /janny/off", s.jannyOff)
 	in.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
 		c, _ := r.Cookie("zato_admin")
 		s.sessMu.Lock()
@@ -1010,7 +1032,7 @@ func newServer() (*server, error) {
 	}
 	return &server{st: st, f: f, ips: ips, secret: secret, tpl: tpl, logo: string(logo), pwHash: string(pw), totp: totp,
 		proxy: proxy, gate: newGate(), approve: os.Getenv("ZATO_APPROVE") == "1", refuse: float32(pct) / 100, maxDisk: envInt("ZATO_MAX_DISK_MB", 5000) << 20,
-		adminAt: env("ZATO_ADMIN", "127.0.0.1:3004"), sess: map[string]time.Time{}, scanSem: make(chan struct{}, 4),
+		adminAt: env("ZATO_ADMIN", "127.0.0.1:3004"), sess: map[string]time.Time{}, staffSess: map[string]staffSession{}, scanSem: make(chan struct{}, 4),
 		scan: &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath())
 		}}}}, nil
