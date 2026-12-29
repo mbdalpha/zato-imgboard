@@ -739,17 +739,28 @@ func (s *server) public() http.Handler {
 	mux.HandleFunc("POST /staff/login", s.limited("page", pagesPerMinute, s.staffLogin))
 	mux.HandleFunc("POST /staff/logout", s.limited("page", pagesPerMinute, s.staffLogout))
 	mux.HandleFunc("POST /staff/lock/{id}", s.limited("page", pagesPerMinute, s.staffLock))
+	s.adminRoutes(func(route string, h func(http.ResponseWriter, *http.Request)) {
+		kind, most := "page", pagesPerMinute
+		if strings.Contains(route, "/img/") {
+			kind, most = "img", imagesPerMinute
+		}
+		mux.HandleFunc(route, s.limited(kind, most, s.adminOnly(h)))
+	})
 	h := secure(http.NewCrossOriginProtection().Handler(mux))
 	if s.proxy == "" {
 		return h
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Forwarded-Proto") == "http" { // passwords must never travel in the clear
+			http.Redirect(w, r, "https://"+r.Host+r.URL.RequestURI(), http.StatusPermanentRedirect)
+			return
+		}
 		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
 		h.ServeHTTP(w, r)
 	})
 }
 
-// ---- admin, on its own localhost-only port ----
+// ---- admin, on a localhost-only port and behind the admin login at /staff ----
 
 type queued struct {
 	view
@@ -840,7 +851,7 @@ func (s *server) unban(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.note("admin", "unbanned someone")
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, "/staff/admin", http.StatusSeeOther)
 }
 
 func (s *server) unblock(w http.ResponseWriter, r *http.Request) {
@@ -849,7 +860,7 @@ func (s *server) unblock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.note("admin", "unblocked an image")
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, "/staff/admin", http.StatusSeeOther)
 }
 
 func (s *server) adminAct(w http.ResponseWriter, r *http.Request) {
@@ -896,7 +907,24 @@ func (s *server) adminAct(w http.ResponseWriter, r *http.Request) {
 			s.note("admin", do+" No."+strconv.FormatInt(id, 10))
 		}
 	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, "/staff/admin", http.StatusSeeOther)
+}
+
+// adminOK checks the admin password and, if it is set up, the 2FA code.
+func (s *server) adminOK(pw, code string) bool {
+	if !checkPassword(s.pwHash, pw) {
+		return false
+	}
+	if s.totp == nil {
+		return true
+	}
+	s.sessMu.Lock()
+	defer s.sessMu.Unlock()
+	step := totpStep(s.totp, code, time.Now(), s.lastOTP)
+	if step != 0 {
+		s.lastOTP = step
+	}
+	return step != 0
 }
 
 func (s *server) login(w http.ResponseWriter, r *http.Request) {
@@ -904,15 +932,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		s.msg(w, 429, "too many attempts, wait a minute")
 		return
 	}
-	ok := checkPassword(s.pwHash, r.PostFormValue("password"))
-	if ok && s.totp != nil {
-		s.sessMu.Lock()
-		step := totpStep(s.totp, r.PostFormValue("code"), time.Now(), s.lastOTP)
-		if ok = step != 0; ok {
-			s.lastOTP = step
-		}
-		s.sessMu.Unlock()
-	}
+	ok := s.adminOK(r.PostFormValue("password"), r.PostFormValue("code"))
 	if !ok {
 		log.Print("failed admin login")
 		s.msg(w, 403, "wrong password or code")
@@ -925,24 +945,30 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	s.sess[t] = time.Now().Add(8 * time.Hour)
 	s.sessMu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: "zato_admin", Value: t, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 8 * 3600})
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, "/staff/admin", http.StatusSeeOther)
+}
+
+// adminRoutes are the same on both ports. The caller must check the login.
+func (s *server) adminRoutes(add func(string, func(http.ResponseWriter, *http.Request))) {
+	add("GET /staff/admin", s.adminPage)
+	add("GET /staff/img/{file}", s.image(true))
+	add("POST /staff/act/{id}", s.adminAct)
+	add("POST /staff/unblock", s.unblock)
+	add("POST /staff/unban", s.unban)
+	add("POST /staff/janny", s.jannyLogin)
+	add("POST /staff/janny/off", s.jannyOff)
 }
 
 func (s *server) admin() http.Handler {
 	in := http.NewServeMux()
 	in.HandleFunc("GET /{$}", s.adminPage)
-	in.HandleFunc("GET /img/{file}", s.image(true))
-	in.HandleFunc("POST /act/{id}", s.adminAct)
-	in.HandleFunc("POST /unblock", s.unblock)
-	in.HandleFunc("POST /unban", s.unban)
-	in.HandleFunc("POST /janny", s.jannyLogin)
-	in.HandleFunc("POST /janny/off", s.jannyOff)
-	in.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
+	s.adminRoutes(in.HandleFunc)
+	in.HandleFunc("POST /staff/logout", func(w http.ResponseWriter, r *http.Request) {
 		c, _ := r.Cookie("zato_admin")
 		s.sessMu.Lock()
 		delete(s.sess, c.Value)
 		s.sessMu.Unlock()
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		http.Redirect(w, r, "/staff/admin", http.StatusSeeOther)
 	})
 	mux := http.NewServeMux()
 	s.static(mux)

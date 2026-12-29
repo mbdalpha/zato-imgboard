@@ -136,7 +136,7 @@ func (e *env_) want(code int, got int, body string) {
 
 func (e *env_) act(id int64, do string) {
 	e.Helper()
-	r, err := e.admin.PostForm(fmt.Sprintf("%s/act/%d", e.adm.URL, id), url.Values{"do": {do}})
+	r, err := e.admin.PostForm(fmt.Sprintf("%s/staff/act/%d", e.adm.URL, id), url.Values{"do": {do}})
 	if err != nil || r.StatusCode != 200 {
 		e.Fatal("admin action failed", err, r)
 	}
@@ -482,7 +482,7 @@ func TestTrustAndBlockedImages(t *testing.T) {
 	if len(list) != 1 {
 		t.Fatal("blocked images:", len(list))
 	}
-	r, err := e.admin.PostForm(e.adm.URL+"/unblock", url.Values{"print": {list[0].Print}})
+	r, err := e.admin.PostForm(e.adm.URL+"/staff/unblock", url.Values{"print": {list[0].Print}})
 	if err != nil || r.StatusCode != 200 {
 		t.Fatal("unblock", err)
 	}
@@ -653,10 +653,10 @@ func TestBanList(t *testing.T) {
 	}
 	c, b = e.post(map[string]string{"body": "let me back in please"}, nil)
 	e.want(403, c, b)
-	if r, _ := http.PostForm(e.adm.URL+"/unban", url.Values{"ip": {e.me()}}); r.StatusCode != 401 {
+	if r, _ := http.PostForm(e.adm.URL+"/staff/unban", url.Values{"ip": {e.me()}}); r.StatusCode != 401 {
 		t.Error("unban without login:", r.StatusCode)
 	}
-	r, err := e.admin.PostForm(e.adm.URL+"/unban", url.Values{"ip": {e.me()}})
+	r, err := e.admin.PostForm(e.adm.URL+"/staff/unban", url.Values{"ip": {e.me()}})
 	if err != nil || r.StatusCode != 200 {
 		t.Fatal("unban", err)
 	}
@@ -684,7 +684,7 @@ func TestCloudflareCachingAndLimits(t *testing.T) {
 		t.Error("pending image:", got)
 	}
 	e.act(1, "approve")
-	for u, want := range map[string]string{e.pub.URL + pic: "200 public, max-age=300", e.adm.URL + pic: "200 no-store", e.pub.URL + "/": "200 no-store"} {
+	for u, want := range map[string]string{e.pub.URL + pic: "200 public, max-age=300", e.adm.URL + "/staff" + pic: "200 no-store", e.pub.URL + "/": "200 no-store"} {
 		if got := cache(u); got != want {
 			t.Error(u, got)
 		}
@@ -809,7 +809,7 @@ func TestLock(t *testing.T) {
 
 	// Only staff can lock.
 	for _, u := range []string{e.pub.URL, e.adm.URL} {
-		r, err := (&http.Client{}).PostForm(u+"/act/2", url.Values{"do": {"lock"}})
+		r, err := (&http.Client{}).PostForm(u+"/staff/act/2", url.Values{"do": {"lock"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -820,7 +820,7 @@ func TestLock(t *testing.T) {
 	}
 
 	e.act(2, "lock")
-	for _, u := range []string{e.pub.URL + pic, e.pub.URL + "/post/2", e.adm.URL + pic} {
+	for _, u := range []string{e.pub.URL + pic, e.pub.URL + "/post/2", e.adm.URL + "/staff" + pic} {
 		if c, _ := e.get(e.admin, u); c != 404 {
 			t.Error("still reachable:", u, c)
 		}
@@ -828,7 +828,7 @@ func TestLock(t *testing.T) {
 	if _, b := e.get(anon, e.pub.URL+"/thread/1"); strings.Contains(b, "zz-bad-reply") {
 		t.Error("locked reply still in its thread")
 	}
-	if _, b := e.get(e.admin, e.adm.URL+"/"); !strings.Contains(b, p.File+".jpg<br>") || !strings.Contains(b, p.IP) || strings.Contains(b, `src="`+pic) {
+	if _, b := e.get(e.admin, e.adm.URL+"/"); !strings.Contains(b, p.File+".jpg<br>") || !strings.Contains(b, p.IP) || strings.Contains(b, `src="/staff`+pic) {
 		t.Error("admin page lacks the details or shows the image")
 	}
 	c, b = e.post(map[string]string{"thread": "1", "body": "am I still here?"}, nil)

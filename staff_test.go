@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strings"
@@ -39,7 +40,7 @@ func TestJannies(t *testing.T) {
 	pass := regexp.MustCompile(`password: (\S+?)<br>2FA key: ([A-Z2-7]+)<`)
 	issue := func(v url.Values) (string, []byte) {
 		t.Helper()
-		c, b := e.form(e.admin, e.adm.URL+"/janny", v)
+		c, b := e.form(e.admin, e.adm.URL+"/staff/janny", v)
 		m := pass.FindStringSubmatch(b)
 		if c != 200 || m == nil {
 			t.Fatal("no login issued", c, b)
@@ -57,14 +58,14 @@ func TestJannies(t *testing.T) {
 	now := func(k []byte) string { return totpCode(k, time.Now().Unix()/30) }
 
 	// Accounts are made on the admin page only, by the admin only.
-	e.form(anon, e.adm.URL+"/janny", url.Values{"nick": {"mallory"}})
+	e.form(anon, e.adm.URL+"/staff/janny", url.Values{"nick": {"mallory"}})
 	e.form(anon, e.pub.URL+"/janny", url.Values{"nick": {"mallory"}})
 	if l, _ := e.s.st.jannies(); len(l) != 0 {
 		t.Fatal("a stranger made an account")
 	}
 	pw, key := issue(url.Values{"nick": {"Bob"}})
 	for _, n := range []string{"bob", "admin", "<b>", ""} {
-		if c, _ := e.form(e.admin, e.adm.URL+"/janny", url.Values{"nick": {n}}); c < 400 {
+		if c, _ := e.form(e.admin, e.adm.URL+"/staff/janny", url.Values{"nick": {n}}); c < 400 {
 			t.Error("accepted name", n)
 		}
 	}
@@ -164,7 +165,7 @@ func TestJannies(t *testing.T) {
 	if c := enter("bob", pw2, now(key2)); c != 200 {
 		t.Fatal("new login refused", c)
 	}
-	e.form(e.admin, e.adm.URL+"/janny/off", url.Values{"nick": {"bob"}})
+	e.form(e.admin, e.adm.URL+"/staff/janny/off", url.Values{"nick": {"bob"}})
 	if c, _ := e.form(jan, e.pub.URL+"/staff/lock/1", nil); c != 403 {
 		t.Error("switched-off janny could lock", c)
 	}
@@ -193,5 +194,110 @@ func TestStaffLoginLimitsAndCookie(t *testing.T) {
 	}
 	if c, _ := e.form(http.DefaultClient, e.pub.URL+"/staff/login", nil); c != 403 { // no visitor address
 		t.Error("login worked without a visitor address", c)
+	}
+}
+
+func TestAdminAtStaff(t *testing.T) {
+	e := setup(t)
+	jar, _ := cookiejar.New(nil)
+	me := &http.Client{Jar: jar}
+	anon := &http.Client{}
+	enter := func(pw, code string) int {
+		c, _ := e.form(me, e.pub.URL+"/staff/login", url.Values{"nick": {"admin"}, "password": {pw}, "code": {code}})
+		return c
+	}
+	const pw = "correct horse battery"
+	e.s.totp = nil
+	if enter(pw, "") != 403 {
+		t.Fatal("public admin login worked without 2FA set up")
+	}
+	e.s.totp = []byte("12345678901234567890")
+	code := totpCode(e.s.totp, time.Now().Unix()/30)
+	if enter(pw, "") != 403 || enter("wrong", code) != 403 {
+		t.Fatal("bad admin login accepted")
+	}
+
+	c, b := e.post(map[string]string{"body": "thread waiting on the admin"}, pngOf(scene(6, 400, 300)))
+	e.want(202, c, b)
+	p, _ := e.s.st.one(1)
+	pic := e.pub.URL + "/staff/img/" + p.File + ".jpg"
+
+	// Every admin route refuses strangers and jannies.
+	e.s.staffSess["jan"] = staffSession{"bob", time.Now().Add(time.Hour)}
+	for _, token := range []string{"", "jan"} {
+		for _, route := range []string{"GET /staff/admin", "GET /staff/img/" + p.File + ".jpg", "POST /staff/act/1", "POST /staff/unban", "POST /staff/unblock", "POST /staff/janny", "POST /staff/janny/off"} {
+			m, path, _ := strings.Cut(route, " ")
+			r, _ := http.NewRequest(m, e.pub.URL+path, strings.NewReader("do=approve&nick=eve"))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r.AddCookie(&http.Cookie{Name: "zato_staff", Value: token})
+			resp, err := anon.Do(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != 403 {
+				t.Error(route, "answered", resp.StatusCode, "to", token)
+			}
+		}
+	}
+	if p, _ := e.s.st.one(1); p.Approved {
+		t.Fatal("approved without the admin")
+	}
+
+	if c := enter(pw, code); c != 200 {
+		t.Fatal("admin login refused", c)
+	}
+	if enter(pw, code) != 403 {
+		t.Error("admin code worked twice")
+	}
+	if c, b := e.get(me, e.pub.URL+"/staff"); c != 200 || !strings.Contains(b, "waiting for approval") || !strings.Contains(b, "/staff/act/1") {
+		t.Error("no admin page", c)
+	}
+	r, err := me.Get(pic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if r.StatusCode != 200 || r.Header.Get("Cache-Control") != "no-store" {
+		t.Error("queued image missing or cacheable", r.StatusCode, r.Header.Get("Cache-Control"))
+	}
+	if c, _ := e.form(me, e.pub.URL+"/staff/act/1", url.Values{"do": {"approve"}}); c != 200 {
+		t.Error("approve failed", c)
+	}
+	if c, _ := e.get(anon, e.pub.URL+"/thread/1"); c != 200 {
+		t.Error("approved thread not live", c)
+	}
+	e.form(me, e.pub.URL+"/staff/logout", nil)
+	if c, _ := e.get(me, e.pub.URL+"/staff/admin"); c != 403 {
+		t.Error("still in after logging out", c)
+	}
+
+	e.s.lim = limiter{}
+	for range 20 {
+		e.s.adminEnter("", "")
+	}
+	if e.s.adminEnter(pw, totpCode(e.s.totp, time.Now().Unix()/30+1)) != "" {
+		t.Error("admin guesses are not limited overall")
+	}
+}
+
+func TestForcesHTTPS(t *testing.T) {
+	e := setup(t)
+	e.s.proxy = "cloudflare"
+	srv := httptest.NewServer(e.s.public())
+	defer srv.Close()
+	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	for proto, want := range map[string]int{"http": 308, "https": 401} {
+		r, _ := http.NewRequest("GET", srv.URL+"/staff?a=b", nil)
+		r.Host = "zato.love"
+		r.Header.Set("X-Forwarded-Proto", proto)
+		resp, err := c.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want || (want == 308 && resp.Header.Get("Location") != "https://zato.love/staff?a=b") {
+			t.Error(proto, resp.StatusCode, resp.Header.Get("Location"))
+		}
 	}
 }

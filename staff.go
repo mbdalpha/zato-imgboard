@@ -15,8 +15,11 @@ import (
 	"time"
 )
 
-// Jannies log in on the public site. They can see reports and lock posts, and
-// nothing else: bans, image blocks, unlocking and deleting stay with the admin.
+// Staff log in on the public site. Jannies can see reports and lock posts, and
+// nothing else: bans, image blocks, unlocking and deleting stay with the admin,
+// who logs in as "admin", a name no janny can have.
+
+const adminNick = "admin"
 
 const staffHours = 8
 
@@ -107,6 +110,10 @@ func (s *server) staffPage(w http.ResponseWriter, r *http.Request) {
 		s.render(w, 401, "stafflogin", nil)
 		return
 	}
+	if nick == adminNick {
+		http.Redirect(w, r, "/staff/admin", http.StatusSeeOther)
+		return
+	}
 	reported, err := s.list(`WHERE approved=1 AND id IN (SELECT post_id FROM reports)
 		AND (thread_id IS NULL OR thread_id IN (SELECT id FROM posts WHERE approved=1)) ORDER BY id`)
 	if err != nil {
@@ -114,6 +121,18 @@ func (s *server) staffPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, 200, "staff", map[string]any{"Nick": nick, "Reported": reported, "Staff": true})
+}
+
+// adminOnly lets only the admin's own login at /staff through.
+func (s *server) adminOnly(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.staff(r) != adminNick {
+			s.msg(w, 403, "admin only")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		h(w, r)
+	}
 }
 
 func (s *server) staffLogin(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +146,13 @@ func (s *server) staffLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nick := strings.ToLower(strings.TrimSpace(r.PostFormValue("nick")))
-	token, err := s.staffEnter(nick, strings.TrimSpace(r.PostFormValue("password")), r.PostFormValue("code"))
+	var token string
+	var err error
+	if nick == adminNick {
+		token = s.adminEnter(r.PostFormValue("password"), r.PostFormValue("code"))
+	} else {
+		token, err = s.staffEnter(nick, strings.TrimSpace(r.PostFormValue("password")), r.PostFormValue("code"))
+	}
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -140,6 +165,18 @@ func (s *server) staffLogin(w http.ResponseWriter, r *http.Request) {
 	s.note(nick, "logged in")
 	http.SetCookie(w, s.staffCookie(token, staffHours*3600))
 	http.Redirect(w, r, "/staff", http.StatusSeeOther)
+}
+
+// adminEnter is refused until 2FA is set up. The limit covers all addresses
+// together: it stops codes being guessed from many places and keeps the slow
+// password hash cheap. Someone can use it up, but the localhost page still works.
+func (s *server) adminEnter(pw, code string) string {
+	if s.totp == nil || !s.lim.ok("publicadmin", 20, 10*time.Minute) || !s.adminOK(pw, code) {
+		return ""
+	}
+	s.sessMu.Lock()
+	defer s.sessMu.Unlock()
+	return s.newStaffSession(adminNick)
 }
 
 // staffEnter checks a login and starts a session. It holds sessMu throughout, so
@@ -174,6 +211,10 @@ func (s *server) staffEnter(nick, pw, code string) (string, error) {
 	if _, err := s.st.db.Exec("UPDATE jannies SET last_step=? WHERE nick=?", step, nick); err != nil {
 		return "", err
 	}
+	return s.newStaffSession(nick), nil
+}
+
+func (s *server) newStaffSession(nick string) string { // callers hold sessMu
 	for t, v := range s.staffSess {
 		if time.Now().After(v.exp) {
 			delete(s.staffSess, t)
@@ -183,7 +224,7 @@ func (s *server) staffEnter(nick, pw, code string) (string, error) {
 	rand.Read(b)
 	t := hex.EncodeToString(b)
 	s.staffSess[t] = staffSession{nick, time.Now().Add(staffHours * time.Hour)}
-	return t, nil
+	return t
 }
 
 // jannyPass is a fast hash on purpose: the passwords are 128 random bits, so they
@@ -227,7 +268,7 @@ func (s *server) staffLock(w http.ResponseWriter, r *http.Request) {
 		s.msg(w, 404, "post not found, it may already be locked")
 		return
 	}
-	if err := s.st.lock(p.ID, "locked by janny "+nick); err != nil {
+	if err := s.st.lock(p.ID, map[bool]string{true: "locked by ", false: "locked by janny "}[nick == adminNick]+nick); err != nil {
 		s.fail(w, err)
 		return
 	}
@@ -255,7 +296,7 @@ func (s *server) dropStaff(nick string) { // callers hold sessMu
 // and 2FA key are shown on this one page and can't be looked up again.
 func (s *server) jannyLogin(w http.ResponseWriter, r *http.Request) {
 	nick := strings.ToLower(strings.TrimSpace(r.PostFormValue("nick")))
-	if !nickRe.MatchString(nick) || nick == "admin" {
+	if !nickRe.MatchString(nick) || nick == adminNick {
 		s.msg(w, 400, "names are 2 to 20 letters, numbers, - or _, and not \"admin\"")
 		return
 	}
@@ -296,5 +337,5 @@ func (s *server) jannyOff(w http.ResponseWriter, r *http.Request) {
 	if n, _ := res.RowsAffected(); n > 0 {
 		s.note("admin", "switched off janny "+nick)
 	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, "/staff/admin", http.StatusSeeOther)
 }

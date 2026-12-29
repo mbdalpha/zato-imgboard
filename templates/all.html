@@ -122,31 +122,31 @@
 <p class="warn">This is shown once. Send it to them privately, then close this page.</p>
 <p>page: https://zato.love/staff<br>name: {{.Nick}}<br>password: {{.Password}}<br>2FA key: {{.Key}}</p>
 <p>They add the 2FA key to an authenticator app as a time-based code.</p>
-<p>[<a href="/">back to admin</a>]</p></main>
+<p>[<a href="/staff/admin">back to admin</a>]</p></main>
 </body></html>{{end}}
 
 {{define "item"}}<article class="queued"><p class="meta">{{with .Subject}}<b class="subject">{{.}}</b> {{end}}<b class="name">{{.Name}}</b> <span class="trip">{{.Trip}}</span> <time>{{.Date}}</time> No.{{.ID}} {{if .OP}}new thread{{else}}reply to {{.Thread}}{{end}}</p>
 {{if and .Why (not .Approved)}}<p class="note">held for: {{.Why}}</p>{{end}}{{if .Reports}}<p class="warn">{{.Reports}} reports: {{.Reasons}}</p>{{end}}
 {{if .File}}<p class="note">model scores: porn {{printf "%.2f" .Porn}}, gore {{printf "%.2f" .Gore}}</p>
-<details><summary>show image</summary><img src="/img/{{.File}}.jpg" alt="uploaded image awaiting review" loading="lazy"></details>{{end}}
+<details><summary>show image</summary><img src="/staff/img/{{.File}}.jpg" alt="uploaded image awaiting review" loading="lazy"></details>{{end}}
 <div class="body">{{.HTML}}</div>
-<form action="/act/{{.ID}}" method="post">{{if or (not .Approved) .Reports}}<button name="do" value="approve">{{if .Approved}}keep{{else}}approve{{end}}</button> {{end}}<button name="do" value="lock">lock + ban 30 days</button> <button name="do" value="delete">delete</button> {{if .File}}<button name="do" value="block">delete + block image</button> {{end}}<button name="do" value="ban">delete{{if .File}} + block image{{end}} + ban 30 days</button></form></article>{{end}}
+<form action="/staff/act/{{.ID}}" method="post">{{if or (not .Approved) .Reports}}<button name="do" value="approve">{{if .Approved}}keep{{else}}approve{{end}}</button> {{end}}<button name="do" value="lock">lock + ban 30 days</button> <button name="do" value="delete">delete</button> {{if .File}}<button name="do" value="block">delete + block image</button> {{end}}<button name="do" value="ban">delete{{if .File}} + block image{{end}} + ban 30 days</button></form></article>{{end}}
 
 {{define "locked"}}<article class="queued"><p class="meta">No.{{.ID}} {{if .OP}}thread{{else}}reply to {{.Thread}}{{end}}, {{.Date}} UTC, {{.Name}} {{.Trip}}</p>
 <p class="warn">{{.Why}}{{if .Reports}} ({{.Reasons}}){{end}}</p>
 <p class="note">{{if .File}}image file: {{.File}}.jpg<br>{{end}}hashed IP: {{if .IP}}{{.IP}}{{else}}forgotten{{end}}</p>
 <details><summary>show text</summary><div class="body">{{.HTML}}</div></details>
-<form action="/act/{{.ID}}" method="post"><button name="do" value="approve">unlock</button> {{if ne .Why "locked by staff"}}<button name="do" value="lock">keep locked + ban 30 days</button> {{end}}<button name="do" value="delete">delete for good</button></form></article>{{end}}
+<form action="/staff/act/{{.ID}}" method="post"><button name="do" value="approve">unlock</button> {{if ne .Why "locked by staff"}}<button name="do" value="lock">keep locked + ban 30 days</button> {{end}}<button name="do" value="delete">delete for good</button></form></article>{{end}}
 
 {{define "admin"}}{{template "head" .}}
-<main class="text"><form action="/logout" method="post"><button>log out</button></form>
+<main class="text"><form action="/staff/logout" method="post"><button>log out</button></form>
 <h1>waiting for approval</h1>{{range .Pending}}{{template "item" .}}{{else}}<p>nothing waiting.</p>{{end}}
 {{if .Locked}}<h1>locked</h1><p class="note">Hidden from everyone and never cleaned up. If it is illegal, report it before deleting it. Images are not shown here.</p>{{range .Locked}}{{template "locked" .}}{{end}}{{end}}
 <h1>reported</h1>{{range .Reported}}{{template "item" .}}{{else}}<p>no reports.</p>{{end}}
 <h1>latest posts</h1>{{range .Recent}}{{template "item" .}}{{else}}<p>no posts.</p>{{end}}
-<h1>banned users</h1>{{range .Bans}}<form class="ban" action="/unban" method="post"><input type="hidden" name="ip" value="{{.IP}}"><b>{{.Short}}</b> until {{.Until}} <button>unban</button><br>{{if .Note}}{{.Note}}{{else}}no details saved{{end}}</form>{{else}}<p>nobody is banned.</p>{{end}}
-<h1>jannies</h1>{{range .Jannies}}<form class="ban" action="/janny" method="post"><input type="hidden" name="nick" value="{{.Nick}}"><b>{{.Nick}}</b>{{if not .Active}} (off){{end}} <button name="again" value="1">new password and 2FA</button>{{if .Active}} <button formaction="/janny/off">switch off</button>{{end}}</form>{{else}}<p>none yet.</p>{{end}}
-<form class="ban" action="/janny" method="post"><label>name <input name="nick" maxlength="20" autocomplete="off" required></label> <button>add janny</button></form>
-<h1>blocked images</h1>{{range .Blocked}}<form action="/unblock" method="post"><input type="hidden" name="print" value="{{.Print}}">blocked {{.Date}} <button>unblock</button></form>{{else}}<p>none.</p>{{end}}
+<h1>banned users</h1>{{range .Bans}}<form class="ban" action="/staff/unban" method="post"><input type="hidden" name="ip" value="{{.IP}}"><b>{{.Short}}</b> until {{.Until}} <button>unban</button><br>{{if .Note}}{{.Note}}{{else}}no details saved{{end}}</form>{{else}}<p>nobody is banned.</p>{{end}}
+<h1>jannies</h1>{{range .Jannies}}<form class="ban" action="/staff/janny" method="post"><input type="hidden" name="nick" value="{{.Nick}}"><b>{{.Nick}}</b>{{if not .Active}} (off){{end}} <button name="again" value="1">new password and 2FA</button>{{if .Active}} <button formaction="/staff/janny/off">switch off</button>{{end}}</form>{{else}}<p>none yet.</p>{{end}}
+<form class="ban" action="/staff/janny" method="post"><label>name <input name="nick" maxlength="20" autocomplete="off" required></label> <button>add janny</button></form>
+<h1>blocked images</h1>{{range .Blocked}}<form action="/staff/unblock" method="post"><input type="hidden" name="print" value="{{.Print}}">blocked {{.Date}} <button>unblock</button></form>{{else}}<p>none.</p>{{end}}
 <h1>staff log</h1>{{range .Log}}<p class="note">{{.Date}} {{.Who}} {{.What}}</p>{{else}}<p>nothing yet.</p>{{end}}</main>
 </body></html>{{end}}
