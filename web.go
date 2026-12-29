@@ -732,7 +732,11 @@ func (s *server) public() http.Handler {
 	mux.HandleFunc("GET /img/{file}", s.limited("img", imagesPerMinute, s.image(false)))
 	mux.HandleFunc("GET /captcha/{id}", s.captchaImg)
 	mux.HandleFunc("GET /report/{id}", s.limited("page", pagesPerMinute, s.reportForm))
-	mux.HandleFunc("GET /rules", func(w http.ResponseWriter, r *http.Request) { s.render(w, 200, "rules", nil) })
+	mux.HandleFunc("GET /rules", func(w http.ResponseWriter, r *http.Request) {
+		// Cloudflare otherwise swaps the email address for a script, which our pages don't run.
+		w.Header().Set("Cache-Control", "no-store, no-transform")
+		s.render(w, 200, "rules", nil)
+	})
 	mux.HandleFunc("POST /post", s.submit)
 	mux.HandleFunc("POST /report/{id}", s.report)
 	mux.HandleFunc("GET /staff", s.limited("page", pagesPerMinute, s.staffPage))

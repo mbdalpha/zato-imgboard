@@ -85,14 +85,13 @@
 {{define "rules"}}{{template "head" .}}
 {{template "nav" .}}
 <main class="text"><h1>rules</h1>
-<ol><li>Nothing illegal.</li><li>No porn or gore.</li><li>Don't post anyone's private information.</li><li>No spam, adverts or nonsense. Very short, repeated or mashed-keyboard posts are refused.</li><li>No images from VPNs, Tor or servers. Text is fine.</li></ol>
-<p>New posters' images are checked by a person before they appear. After three approved images, yours go up straight away. Use the report link on any post that breaks these rules.</p>
+<ol start="-1"><li>love the world and everything in it</li><li>don't be an asshole</li><li>nothing illegal</li></ol>
 <h2>contact</h2>
-<p>For takedown requests, legal notices or urgent problems, email <a href="mailto:abuse@zato.love">abuse@zato.love</a>. Send post numbers only. Never attach or link to illegal images. If you find child abuse material, you can also report it anonymously at <a href="https://hotline.ie/report">hotline.ie</a>. If someone is in danger, call the emergency services.</p>
+<p><a href="mailto:abuse@zato.love">abuse@zato.love</a>. Send post numbers, never illegal images. Child abuse material can also be reported at <a href="https://hotline.ie/report">hotline.ie</a>.</p>
 <h2>tripcodes</h2>
 <p>To prove posts are yours, put <b>name##password</b> in the name field. Everyone sees your name and a code starting with !!, never the password. The same password always gives the same code. A single # gives a shorter code starting with !. Use a long password you don't use anywhere else.</p>
 <h2>what we keep</h2>
-<p>We store a scrambled form of your IP address with your post for 30 days, to enforce bans. Posts locked by staff or by reports are kept, with that, until staff have dealt with them. We also keep it for 30 days after your last approved image, to remember that you can skip the queue. A ban also keeps the start of the post that caused it until the ban ends. If we remove and block an image, we keep a fingerprint of it, not the image.{{if .Cloudflare}} The site runs through Cloudflare, which can see your real IP address and everything sent to and from it, including tripcode passwords.{{end}} Uploaded images are re-encoded, which removes location data.</p></main>
+<p>A scrambled form of your IP address, for 30 days after you post, or longer if the post is locked. If you're banned, the start of your post until the ban ends. Fingerprints of blocked images.{{if .Cloudflare}} Cloudflare sees your real IP address and everything you send.{{end}}</p></main>
 {{template "foot" .}}{{end}}
 
 {{define "login"}}{{template "head" .}}
