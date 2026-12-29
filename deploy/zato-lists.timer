@@ -1,0 +1,8 @@
+[Unit]
+Description=Daily zato blocklist update
+[Timer]
+OnCalendar=*-*-* 05:00:00 UTC
+RandomizedDelaySec=30m
+Persistent=true
+[Install]
+WantedBy=timers.target

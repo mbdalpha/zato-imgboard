@@ -1,0 +1,38 @@
+name: test
+on:
+  push:
+    branches: [main]
+permissions: {}
+concurrency:
+  group: test
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: ./fetch.sh
+      - name: get the ONNX runtime
+        run: |
+          curl -fsSL -o /tmp/ort.tgz https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz
+          echo "bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503  /tmp/ort.tgz" | sha256sum -c
+          mkdir /tmp/ort && tar xzf /tmp/ort.tgz -C /tmp/ort --strip-components=1
+      - run: go vet ./...
+      - run: ORT_LIB=/tmp/ort/lib/libonnxruntime.so go test ./...
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+  # The server only ever installs the deploy branch, so this is what ships it.
+  ship:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: git push --force origin HEAD:refs/heads/deploy

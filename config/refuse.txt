@@ -1,0 +1,8 @@
+# Posts containing any of these are refused outright. One word or phrase per line.
+pthc
+jailbait
+jail bait
+child porn
+childporn
+child pornography
+kiddie porn

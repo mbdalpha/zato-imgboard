@@ -1,0 +1,46 @@
+# Decodes untrusted images. No network, no access to the database.
+[Unit]
+Description=zato image scanner
+[Service]
+User=zato-scan
+Group=zato
+Environment=ZATO_SOCKET=/run/zato/scan.sock ZATO_MODEL=/opt/zato/release/share/model.onnx GOMEMLIMIT=600MiB
+ExecStart=/opt/zato/release/bin/zato scan
+RuntimeDirectory=zato
+RuntimeDirectoryMode=0750
+UMask=0007
+Restart=always
+RestartSec=2
+MemoryMax=900M
+CPUQuota=150%
+TasksMax=64
+PrivateNetwork=true
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+InaccessiblePaths=-/var/lib -/var/backups -/etc/ssh
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+PrivateUsers=true
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+[Install]
+WantedBy=multi-user.target

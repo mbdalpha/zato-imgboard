@@ -1,0 +1,12 @@
+[Unit]
+Description=Install the latest tested zato version
+Wants=network-online.target
+After=network-online.target nix-daemon.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/zato/update.sh
+TimeoutStartSec=30min
+Nice=10
+PrivateTmp=true
+ProtectHome=true
+InaccessiblePaths=-/var/lib/mbdraw -/var/lib/mbdraw-postgresql -/var/lib/mbdraw-secrets -/var/backups

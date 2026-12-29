@@ -1,0 +1,41 @@
+# Connects out to Cloudflare, so the board needs no open ports.
+[Unit]
+Description=Cloudflare Tunnel for zato.love
+Wants=network-online.target
+After=network-online.target zato.service
+[Service]
+DynamicUser=true
+LoadCredential=token:/etc/zato/tunnel-token
+Environment=HOME=/tmp
+ExecStart=/opt/zato/release/bin/cloudflared --no-autoupdate tunnel run --token-file %d/token
+Restart=always
+RestartSec=5
+MemoryMax=300M
+TasksMax=64
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+InaccessiblePaths=-/var/lib/zato -/var/lib/mbdraw -/var/lib/mbdraw-postgresql -/var/lib/mbdraw-secrets -/var/backups -/etc/ssh -/run/mbdraw-postgresql -/run/zato
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+[Install]
+WantedBy=multi-user.target

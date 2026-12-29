@@ -1,0 +1,47 @@
+[Unit]
+Description=zato imageboard
+Wants=zato-scan.service
+After=network.target zato-scan.service
+[Service]
+User=zato
+Group=zato
+Environment=ZATO_DATA=/var/lib/zato ZATO_LISTS=/var/lib/zato-lists/lists ZATO_CONFIG=/opt/zato/release/share/config ZATO_SOCKET=/run/zato/scan.sock ZATO_BEHIND_PROXY=cloudflare GOMEMLIMIT=400MiB
+ExecStart=/opt/zato/release/bin/zato web
+StateDirectory=zato
+StateDirectoryMode=0700
+UMask=0077
+Restart=always
+RestartSec=2
+MemoryMax=600M
+CPUQuota=100%
+TasksMax=64
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+InaccessiblePaths=-/var/lib/mbdraw -/var/lib/mbdraw-postgresql -/var/lib/mbdraw-secrets -/var/backups -/etc/ssh -/run/mbdraw-postgresql
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+PrivateUsers=true
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+[Install]
+WantedBy=multi-user.target

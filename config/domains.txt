@@ -1,0 +1,10 @@
+# Extra blocked domains (subdomains included). Invite links are the usual route to abuse groups.
+t.me
+telegram.me
+telegram.dog
+discord.gg
+discord.com
+wa.me
+chat.whatsapp.com
+mega.nz
+onion

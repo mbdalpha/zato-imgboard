@@ -1,0 +1,27 @@
+# Refreshes the blocklists, then restarts the board to load them.
+[Unit]
+Description=zato blocklist update
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=oneshot
+User=zato-lists
+Group=zato-lists
+Environment=ZATO_ROOT=/var/lib/zato-lists
+ExecStart=/opt/zato/release/bin/zato-lists
+ExecStartPost=+/usr/bin/systemctl try-restart zato.service
+StateDirectory=zato-lists
+StateDirectoryMode=0755
+UMask=0022
+TimeoutStartSec=10min
+MemoryMax=300M
+InaccessiblePaths=-/var/lib/zato -/var/lib/mbdraw -/var/lib/mbdraw-postgresql -/var/lib/mbdraw-secrets -/var/backups -/etc/ssh -/run/mbdraw-postgresql -/run/zato
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true

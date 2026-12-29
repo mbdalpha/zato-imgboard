@@ -1,0 +1,7 @@
+[Unit]
+Description=Check for a new tested zato version
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=2min
+[Install]
+WantedBy=timers.target
