@@ -86,12 +86,10 @@
 {{template "nav" .}}
 <main class="text"><h1>rules</h1>
 <ol start="-1"><li>love the world and everything in it</li><li>don't be an asshole</li><li>nothing illegal</li></ol>
-<h2>contact</h2>
-<p><a href="mailto:abuse@zato.love">abuse@zato.love</a>. Send post numbers, never illegal images. Child abuse material can also be reported at <a href="https://hotline.ie/report">hotline.ie</a>.</p>
 <h2>tripcodes</h2>
 <p>To prove posts are yours, put <b>name##password</b> in the name field. Everyone sees your name and a code starting with !!, never the password. The same password always gives the same code. A single # gives a shorter code starting with !. Use a long password you don't use anywhere else.</p>
 <h2>what we keep</h2>
-<p>A scrambled form of your IP address, for 30 days after you post, or longer if the post is locked. If you're banned, the start of your post until the ban ends. Fingerprints of blocked images.{{if .Cloudflare}} Cloudflare sees your real IP address and everything you send.{{end}}</p></main>
+<p>A scrambled form of your IP address, for 30 days after you post, or longer if the post is locked. If you're banned, your post until the ban ends. Fingerprints of blocked images.{{if .Cloudflare}} Cloudflare sees your real IP address and everything you send.{{end}}</p></main>
 {{template "foot" .}}{{end}}
 
 {{define "login"}}{{template "head" .}}
