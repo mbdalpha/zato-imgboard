@@ -236,6 +236,8 @@ func (s *server) render(w http.ResponseWriter, code int, name string, data map[s
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// no-transform stops Cloudflare swapping the footer email for a script, which our pages don't run.
+	w.Header().Set("Cache-Control", "no-store, no-transform")
 	w.WriteHeader(code)
 	b.WriteTo(w)
 }

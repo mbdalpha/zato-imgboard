@@ -684,7 +684,7 @@ func TestCloudflareCachingAndLimits(t *testing.T) {
 		t.Error("pending image:", got)
 	}
 	e.act(1, "approve")
-	for u, want := range map[string]string{e.pub.URL + pic: "200 public, max-age=300", e.adm.URL + "/staff" + pic: "200 no-store", e.pub.URL + "/": "200 no-store"} {
+	for u, want := range map[string]string{e.pub.URL + pic: "200 public, max-age=300", e.adm.URL + "/staff" + pic: "200 no-store", e.pub.URL + "/": "200 no-store, no-transform"} {
 		if got := cache(u); got != want {
 			t.Error(u, got)
 		}
