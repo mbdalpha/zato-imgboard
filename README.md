@@ -20,7 +20,10 @@ Tests: `ORT_LIB=$(nix build --no-link --print-out-paths nixpkgs#onnxruntime)/lib
 | image matching one an admin blocked | refused, also if resized, recompressed, rotated or mirrored |
 | text that is very short, repeated or gibberish | refused (`effort.go`) |
 | other image | waits for approval, until 3 images from that address have been approved |
-| other text and links | live, hidden after 3 reports until reviewed |
+| other text and links | live, locked after 3 reports until reviewed |
+
+A locked post is hidden from everyone, images included, and is never cleaned up or changed. Staff can lock any post, which
+also bans the poster and blocks the image.
 
 Edit `config/*.txt` to tune the lists. `ZATO_REFUSE_PERCENT` changes the image threshold, `ZATO_MAX_DISK_MB` the storage cap (5000).
 

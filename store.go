@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS posts (
   approved INTEGER NOT NULL,
   reviewed INTEGER NOT NULL DEFAULT 0, -- a human has looked at it
   why TEXT NOT NULL,
-  print TEXT NOT NULL DEFAULT ''
+  print TEXT NOT NULL DEFAULT '',
+  locked INTEGER NOT NULL DEFAULT 0 -- hidden from everyone and kept as it is
 );
 CREATE TABLE IF NOT EXISTS blocked_images (print TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS trust (ip_hash TEXT PRIMARY KEY, approved INTEGER NOT NULL, last_at INTEGER NOT NULL);
@@ -58,6 +59,7 @@ type post struct {
 	IP                        string
 	Created                   int64
 	Approved, Reviewed        bool
+	Locked                    bool
 	Why, Print                string
 }
 
@@ -81,13 +83,13 @@ func openStore(dir string) (*store, error) {
 		return nil, err
 	}
 	s := &store{db, img}
-	for _, c := range [][2]string{{"posts", "print"}, {"bans", "note"}} { // columns added since the first version
+	for _, c := range [][3]string{{"posts", "print", "TEXT NOT NULL DEFAULT ''"}, {"bans", "note", "TEXT NOT NULL DEFAULT ''"}, {"posts", "locked", "INTEGER NOT NULL DEFAULT 0"}} { // columns added since the first version
 		n, err := s.num("SELECT COUNT(*) FROM pragma_table_info(?) WHERE name=?", c[0], c[1])
 		if err != nil {
 			return nil, err
 		}
 		if n == 0 {
-			if _, err := db.Exec("ALTER TABLE " + c[0] + " ADD COLUMN " + c[1] + " TEXT NOT NULL DEFAULT ''"); err != nil {
+			if _, err := db.Exec("ALTER TABLE " + c[0] + " ADD COLUMN " + c[1] + " " + c[2]); err != nil {
 				return nil, err
 			}
 		}
@@ -95,7 +97,7 @@ func openStore(dir string) (*store, error) {
 	return s, nil
 }
 
-const cols = `id, COALESCE(thread_id,0), name, trip, subject, body, sage, file, w, h, bytes, gore, porn, ip_hash, created_at, approved, reviewed, why, print`
+const cols = `id, COALESCE(thread_id,0), name, trip, subject, body, sage, file, w, h, bytes, gore, porn, ip_hash, created_at, approved, reviewed, why, print, locked`
 
 func (s *store) query(where string, args ...any) ([]post, error) {
 	rows, err := s.db.Query("SELECT "+cols+" FROM posts "+where, args...)
@@ -107,7 +109,7 @@ func (s *store) query(where string, args ...any) ([]post, error) {
 	for rows.Next() {
 		var p post
 		if err := rows.Scan(&p.ID, &p.Thread, &p.Name, &p.Trip, &p.Subject, &p.Body, &p.Sage, &p.File, &p.W, &p.H,
-			&p.Bytes, &p.Gore, &p.Porn, &p.IP, &p.Created, &p.Approved, &p.Reviewed, &p.Why, &p.Print); err != nil {
+			&p.Bytes, &p.Gore, &p.Porn, &p.IP, &p.Created, &p.Approved, &p.Reviewed, &p.Why, &p.Print, &p.Locked); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -144,7 +146,7 @@ func (s *store) hasRoom(extra, limit int64) error {
 
 func (s *store) insert(p *post, image, thumb []byte) error {
 	if !p.Approved {
-		n, err := s.num("SELECT COUNT(*) FROM posts WHERE approved=0")
+		n, err := s.num("SELECT COUNT(*) FROM posts WHERE approved=0 AND locked=0")
 		if err != nil {
 			return err
 		}
@@ -198,7 +200,11 @@ func (s *store) published(p *post) error {
 		return err
 	}
 	for _, o := range old {
-		if err := s.delete(o.ID); err != nil {
+		err := s.delete(o.ID)
+		if errors.Is(err, errLocked) { // off the board, but nothing in it is lost
+			_, err = s.db.Exec("UPDATE posts SET approved=0, locked=1, why='old thread kept because it has a locked reply' WHERE id=?", o.ID)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -210,7 +216,7 @@ func (s *store) approve(id int64) error {
 	if err != nil || p == nil {
 		return err
 	}
-	if _, err := s.db.Exec("UPDATE posts SET approved=1, reviewed=1 WHERE id=?", id); err != nil {
+	if _, err := s.db.Exec("UPDATE posts SET approved=1, reviewed=1, locked=0 WHERE id=?", id); err != nil {
 		return err
 	}
 	if _, err := s.db.Exec("DELETE FROM reports WHERE post_id=?", id); err != nil {
@@ -235,7 +241,24 @@ func (s *store) rm(file string) {
 	}
 }
 
+// lock hides a post, and its replies if it opens a thread, without changing or
+// deleting anything. Locked posts are skipped by every kind of cleanup.
+func (s *store) lock(id int64, why string) error {
+	_, err := s.db.Exec("UPDATE posts SET approved=0, locked=1, why=? WHERE id=?", why, id)
+	return err
+}
+
+var errLocked = errors.New("a reply in that thread is locked. deal with the locked reply first, so it isn't lost")
+
+// delete removes a post and its files. A thread with locked replies is refused.
 func (s *store) delete(id int64) error {
+	n, err := s.num("SELECT COUNT(*) FROM posts WHERE thread_id=? AND locked=1", id)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return errLocked
+	}
 	ps, err := s.query("WHERE id=? OR thread_id=?", id, id)
 	if err != nil {
 		return err
@@ -253,7 +276,7 @@ func (s *store) report(id int64, ip, reason string) error {
 	if _, err := s.db.Exec("INSERT OR IGNORE INTO reports VALUES (?,?,?,?)", id, ip, reason, time.Now().Unix()); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`UPDATE posts SET approved=0, why='hidden by reports' WHERE id=? AND reviewed=0 AND
+	_, err := s.db.Exec(`UPDATE posts SET approved=0, locked=1, why='3 reports' WHERE id=? AND reviewed=0 AND
 		(SELECT COUNT(*) FROM reports WHERE post_id=?) >= ?`, id, id, hideReports)
 	return err
 }
@@ -352,7 +375,7 @@ func (s *store) bans() ([]ban, error) {
 // housekeeping drops stale queue items and forgets who posted after 30 days.
 func (s *store) housekeeping() error {
 	now := time.Now().Unix()
-	stale, err := s.query("WHERE approved=0 AND created_at<? AND id NOT IN (SELECT post_id FROM reports)", now-7*86400)
+	stale, err := s.query("WHERE approved=0 AND locked=0 AND created_at<? AND id NOT IN (SELECT post_id FROM reports)", now-7*86400)
 	if err != nil {
 		return err
 	}
@@ -361,10 +384,10 @@ func (s *store) housekeeping() error {
 			return err
 		}
 	}
-	if _, err := s.db.Exec("UPDATE posts SET ip_hash='' WHERE ip_hash<>'' AND created_at<?", now-30*86400); err != nil {
+	if _, err := s.db.Exec("UPDATE posts SET ip_hash='' WHERE ip_hash<>'' AND locked=0 AND created_at<?", now-30*86400); err != nil {
 		return err
 	}
-	if _, err := s.db.Exec("DELETE FROM reports WHERE created_at<?", now-30*86400); err != nil {
+	if _, err := s.db.Exec("DELETE FROM reports WHERE created_at<? AND post_id NOT IN (SELECT id FROM posts WHERE locked=1)", now-30*86400); err != nil {
 		return err
 	}
 	if _, err := s.db.Exec("DELETE FROM trust WHERE last_at<?", now-30*86400); err != nil {

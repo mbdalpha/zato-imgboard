@@ -585,7 +585,7 @@ func TestOldDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.insert(&post{Approved: true, Body: "keep me", Created: 1}, nil, nil)
-	if _, err := st.db.Exec("ALTER TABLE posts DROP COLUMN print; ALTER TABLE bans DROP COLUMN note; INSERT INTO bans VALUES ('abc', 9999999999); DROP TABLE trust; DROP TABLE blocked_images"); err != nil {
+	if _, err := st.db.Exec("ALTER TABLE posts DROP COLUMN print; ALTER TABLE posts DROP COLUMN locked; ALTER TABLE bans DROP COLUMN note; INSERT INTO bans VALUES ('abc', 9999999999); DROP TABLE trust; DROP TABLE blocked_images"); err != nil {
 		t.Fatal(err)
 	}
 	st.db.Close()
@@ -788,5 +788,93 @@ func TestTwoFactor(t *testing.T) {
 	}
 	if _, b := e.get(http.DefaultClient, e.adm.URL+"/"); !strings.Contains(b, `name="code"`) {
 		t.Error("login page has no code field")
+	}
+}
+
+func TestLock(t *testing.T) {
+	e := setup(t)
+	e.login()
+	anon := http.DefaultClient
+	img := pngOf(scene(9, 400, 300))
+	c, b := e.post(map[string]string{"body": "thread for locking"}, nil)
+	e.want(200, c, b)
+	c, b = e.post(map[string]string{"thread": "1", "body": "zz-bad-reply"}, img)
+	e.want(202, c, b)
+	e.act(2, "approve")
+	p, _ := e.s.st.one(2)
+	pic := "/img/" + p.File + ".jpg"
+	if c, _ := e.get(anon, e.pub.URL+pic); c != 200 {
+		t.Fatal("image not live before the lock", c)
+	}
+
+	// Only staff can lock.
+	for _, u := range []string{e.pub.URL, e.adm.URL} {
+		r, err := (&http.Client{}).PostForm(u+"/act/2", url.Values{"do": {"lock"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		if p, _ := e.s.st.one(2); p.Locked {
+			t.Fatal("locked without logging in through", u)
+		}
+	}
+
+	e.act(2, "lock")
+	for _, u := range []string{e.pub.URL + pic, e.pub.URL + "/post/2", e.adm.URL + pic} {
+		if c, _ := e.get(e.admin, u); c != 404 {
+			t.Error("still reachable:", u, c)
+		}
+	}
+	if _, b := e.get(anon, e.pub.URL+"/thread/1"); strings.Contains(b, "zz-bad-reply") {
+		t.Error("locked reply still in its thread")
+	}
+	if _, b := e.get(e.admin, e.adm.URL+"/"); !strings.Contains(b, p.File+".jpg<br>") || !strings.Contains(b, p.IP) || strings.Contains(b, `src="`+pic) {
+		t.Error("admin page lacks the details or shows the image")
+	}
+	c, b = e.post(map[string]string{"thread": "1", "body": "am I still here?"}, nil)
+	e.want(403, c, b) // banned
+	e.s.st.db.Exec("DELETE FROM bans")
+	c, b = e.post(map[string]string{"thread": "1", "body": "same image again"}, img)
+	e.want(403, c, b) // image blocked
+
+	// Time, deleting the thread and the thread limit all leave it alone.
+	e.s.st.db.Exec("UPDATE posts SET created_at=1, bumped_at=1")
+	e.s.st.housekeeping()
+	if err := e.s.st.delete(1); err != errLocked {
+		t.Error("deleted a thread holding a locked reply:", err)
+	}
+	for i := 0; i < maxThreads+2; i++ {
+		if err := e.s.st.insert(&post{Approved: true, Created: time.Now().Unix()}, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now, _ := e.s.st.one(2)
+	if now == nil || now.IP != p.IP || !now.Locked {
+		t.Fatal("locked post was changed or lost")
+	}
+	if _, err := os.Stat(filepath.Join(e.s.st.img, p.File+".jpg")); err != nil {
+		t.Error("locked image file is gone")
+	}
+	if c, _ := e.get(anon, e.pub.URL+"/thread/1"); c != 404 {
+		t.Error("pruned thread still public", c)
+	}
+
+	// Three reports do the same, without a ban; unlocking restores the post.
+	for i := 0; i < 3; i++ {
+		e.s.st.report(50, fmt.Sprint(i), "illegal")
+	}
+	if p, _ := e.s.st.one(50); !p.Locked || p.Approved {
+		t.Error("three reports did not lock")
+	}
+	if l, _ := e.s.st.bans(); len(l) != 0 {
+		t.Error("reports banned someone")
+	}
+	e.act(50, "approve")
+	if p, _ := e.s.st.one(50); p.Locked || !p.Approved {
+		t.Error("unlock failed")
+	}
+	e.act(2, "delete")
+	if p, _ := e.s.st.one(2); p != nil {
+		t.Error("could not delete for good")
 	}
 }

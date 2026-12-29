@@ -91,7 +91,7 @@
 <h2>tripcodes</h2>
 <p>To prove posts are yours, put <b>name##password</b> in the name field. Everyone sees your name and a code starting with !!, never the password. The same password always gives the same code. A single # gives a shorter code starting with !. Use a long password you don't use anywhere else.</p>
 <h2>what we keep</h2>
-<p>We store a scrambled form of your IP address with your post for 30 days, to enforce bans. We also keep it for 30 days after your last approved image, to remember that you can skip the queue. A ban also keeps the start of the post that caused it until the ban ends. If we remove and block an image, we keep a fingerprint of it, not the image.{{if .Cloudflare}} The site runs through Cloudflare, which can see your real IP address and everything sent to and from it, including tripcode passwords.{{end}} Uploaded images are re-encoded, which removes location data.</p></main>
+<p>We store a scrambled form of your IP address with your post for 30 days, to enforce bans. Posts locked by staff or by reports are kept, with that, until staff have dealt with them. We also keep it for 30 days after your last approved image, to remember that you can skip the queue. A ban also keeps the start of the post that caused it until the ban ends. If we remove and block an image, we keep a fingerprint of it, not the image.{{if .Cloudflare}} The site runs through Cloudflare, which can see your real IP address and everything sent to and from it, including tripcode passwords.{{end}} Uploaded images are re-encoded, which removes location data.</p></main>
 {{template "foot" .}}{{end}}
 
 {{define "login"}}{{template "head" .}}
@@ -101,13 +101,20 @@
 {{define "item"}}<article class="queued"><p class="meta">{{with .Subject}}<b class="subject">{{.}}</b> {{end}}<b class="name">{{.Name}}</b> <span class="trip">{{.Trip}}</span> <time>{{.Date}}</time> No.{{.ID}} {{if .OP}}new thread{{else}}reply to {{.Thread}}{{end}}</p>
 {{if and .Why (not .Approved)}}<p class="note">held for: {{.Why}}</p>{{end}}{{if .Reports}}<p class="warn">{{.Reports}} reports: {{.Reasons}}</p>{{end}}
 {{if .File}}<p class="note">model scores: porn {{printf "%.2f" .Porn}}, gore {{printf "%.2f" .Gore}}</p>
-<details><summary>show image</summary><img src="/img/{{.File}}.jpg" alt="uploaded image awaiting review"></details>{{end}}
+<details><summary>show image</summary><img src="/img/{{.File}}.jpg" alt="uploaded image awaiting review" loading="lazy"></details>{{end}}
 <div class="body">{{.HTML}}</div>
-<form action="/act/{{.ID}}" method="post">{{if or (not .Approved) .Reports}}<button name="do" value="approve">{{if .Approved}}keep{{else}}approve{{end}}</button> {{end}}<button name="do" value="delete">delete</button> {{if .File}}<button name="do" value="block">delete + block image</button> {{end}}<button name="do" value="ban">delete{{if .File}} + block image{{end}} + ban 30 days</button></form></article>{{end}}
+<form action="/act/{{.ID}}" method="post">{{if or (not .Approved) .Reports}}<button name="do" value="approve">{{if .Approved}}keep{{else}}approve{{end}}</button> {{end}}<button name="do" value="lock">lock + ban 30 days</button> <button name="do" value="delete">delete</button> {{if .File}}<button name="do" value="block">delete + block image</button> {{end}}<button name="do" value="ban">delete{{if .File}} + block image{{end}} + ban 30 days</button></form></article>{{end}}
+
+{{define "locked"}}<article class="queued"><p class="meta">No.{{.ID}} {{if .OP}}thread{{else}}reply to {{.Thread}}{{end}}, {{.Date}} UTC, {{.Name}} {{.Trip}}</p>
+<p class="warn">{{.Why}}{{if .Reports}} ({{.Reasons}}){{end}}</p>
+<p class="note">{{if .File}}image file: {{.File}}.jpg<br>{{end}}hashed IP: {{if .IP}}{{.IP}}{{else}}forgotten{{end}}</p>
+<details><summary>show text</summary><div class="body">{{.HTML}}</div></details>
+<form action="/act/{{.ID}}" method="post"><button name="do" value="approve">unlock</button> {{if ne .Why "locked by staff"}}<button name="do" value="lock">keep locked + ban 30 days</button> {{end}}<button name="do" value="delete">delete for good</button></form></article>{{end}}
 
 {{define "admin"}}{{template "head" .}}
 <main class="text"><form action="/logout" method="post"><button>log out</button></form>
 <h1>waiting for approval</h1>{{range .Pending}}{{template "item" .}}{{else}}<p>nothing waiting.</p>{{end}}
+{{if .Locked}}<h1>locked</h1><p class="note">Hidden from everyone and never cleaned up. If it is illegal, report it before deleting it. Images are not shown here.</p>{{range .Locked}}{{template "locked" .}}{{end}}{{end}}
 <h1>reported</h1>{{range .Reported}}{{template "item" .}}{{else}}<p>no reports.</p>{{end}}
 <h1>latest posts</h1>{{range .Recent}}{{template "item" .}}{{else}}<p>no posts.</p>{{end}}
 <h1>banned users</h1>{{range .Bans}}<form class="ban" action="/unban" method="post"><input type="hidden" name="ip" value="{{.IP}}"><b>{{.Short}}</b> until {{.Until}} <button>unban</button><br>{{if .Note}}{{.Note}}{{else}}no details saved{{end}}</form>{{else}}<p>nobody is banned.</p>{{end}}

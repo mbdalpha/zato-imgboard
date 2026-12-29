@@ -370,6 +370,10 @@ func (s *server) image(all bool) http.HandlerFunc {
 			http.NotFound(w, r)
 			return
 		}
+		if ps[0].Locked { // staff included: nobody should be opening these again
+			http.NotFound(w, r)
+			return
+		}
 		if ok, _ := s.visible(&ps[0]); !ok && !all {
 			http.NotFound(w, r)
 			return
@@ -758,16 +762,17 @@ func (s *server) adminPage(w http.ResponseWriter, r *http.Request) {
 		}
 		return out, nil
 	}
-	pending, e1 := list("WHERE approved=0 ORDER BY id")
+	pending, e1 := list("WHERE approved=0 AND locked=0 ORDER BY id")
+	locked, e6 := list("WHERE locked=1 ORDER BY id")
 	reported, e2 := list("WHERE approved=1 AND id IN (SELECT post_id FROM reports) ORDER BY id")
 	recent, e3 := list("WHERE approved=1 ORDER BY id DESC LIMIT 50")
 	blocked, e4 := s.st.blockedImages()
 	bans, e5 := s.st.bans()
-	if err := errors.Join(e1, e2, e3, e4, e5); err != nil {
+	if err := errors.Join(e1, e2, e3, e4, e5, e6); err != nil {
 		s.fail(w, err)
 		return
 	}
-	s.render(w, 200, "admin", map[string]any{"Pending": pending, "Reported": reported, "Recent": recent, "Blocked": blocked, "Bans": bans})
+	s.render(w, 200, "admin", map[string]any{"Pending": pending, "Locked": locked, "Reported": reported, "Recent": recent, "Blocked": blocked, "Bans": bans})
 }
 
 // blockImage remembers a post's image so it can't be uploaded again.
@@ -806,6 +811,14 @@ func banNote(p *post) string {
 	return n
 }
 
+func (s *server) ban(p *post) error {
+	if p.IP == "" { // older than 30 days, so the address is forgotten
+		return nil
+	}
+	_, err := s.st.db.Exec("INSERT OR REPLACE INTO bans VALUES (?,?,?)", p.IP, time.Now().Add(30*24*time.Hour).Unix(), banNote(p))
+	return err
+}
+
 func (s *server) unban(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.st.db.Exec("DELETE FROM bans WHERE ip_hash=?", r.PostFormValue("ip")); err != nil {
 		s.fail(w, err)
@@ -835,10 +848,12 @@ func (s *server) adminAct(w http.ResponseWriter, r *http.Request) {
 		switch r.PostFormValue("do") {
 		case "approve":
 			err = s.st.approve(id)
-		case "ban":
-			if p.IP != "" {
-				_, err = s.st.db.Exec("INSERT OR REPLACE INTO bans VALUES (?,?,?)", p.IP, time.Now().Add(30*24*time.Hour).Unix(), banNote(p))
+		case "lock": // hide first; nothing after this may undo it
+			if err = s.st.lock(id, "locked by staff"); err == nil {
+				err = errors.Join(s.ban(p), s.st.distrust(p.IP), s.blockImage(r.Context(), p))
 			}
+		case "ban":
+			err = s.ban(p)
 			err = errors.Join(err, s.st.distrust(p.IP), s.blockImage(r.Context(), p))
 			if err == nil {
 				err = s.st.delete(id)
@@ -850,6 +865,10 @@ func (s *server) adminAct(w http.ResponseWriter, r *http.Request) {
 			}
 		case "delete":
 			err = s.st.delete(id)
+		}
+		if errors.Is(err, errLocked) {
+			s.msg(w, 409, errLocked.Error())
+			return
 		}
 		if err != nil {
 			s.fail(w, err)
